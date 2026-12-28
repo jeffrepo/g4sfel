@@ -1,0 +1,64 @@
+import base64
+from types import SimpleNamespace
+from unittest.mock import patch
+from uuid import uuid4
+
+import requests
+from lxml import etree as ET
+
+from odoo.tests import TransactionCase
+
+from ..services import g4s
+
+
+def envelope(xml=b"", pdf=b"", guid="", error=""):
+    root = ET.Element(f"{{{g4s.SOAP}}}Envelope", nsmap={"soap": g4s.SOAP})
+    body = ET.SubElement(root, f"{{{g4s.SOAP}}}Body")
+    wrapper = ET.SubElement(body, "RequestTransactionResponse", xmlns=g4s.WS)
+    result = ET.SubElement(wrapper, "RequestTransactionResult")
+    response = ET.SubElement(result, "Response")
+    if guid:
+        ET.SubElement(ET.SubElement(response, "Identifier"), "DocumentGUID").text = guid
+    ET.SubElement(response, "Result").text = "false" if error else "true"
+    ET.SubElement(response, "Description").text = error
+    data = ET.SubElement(result, "ResponseData")
+    ET.SubElement(data, "ResponseData1").text = base64.b64encode(xml)
+    ET.SubElement(data, "ResponseData2").text = base64.b64encode(pdf)
+    return SimpleNamespace(content=ET.tostring(root), status_code=200)
+
+
+class TestSoap(TransactionCase):
+    def setUp(self):
+        super().setUp()
+        self.key = str(uuid4())
+        self.client = g4s.Client("test", "1234567", self.key, "A&B")
+
+    def test_soap(self):
+        doc = b"<Documento/>"
+        with patch.object(g4s.requests, "post", return_value=envelope(doc)) as post:
+            self.assertEqual(self.client.issue(doc, "ID-1").xml, doc)
+        args, kwargs = post.call_args
+        self.assertEqual(args[0], g4s.ENDPOINTS["test"])
+        self.assertFalse(kwargs["allow_redirects"])
+        self.assertEqual(kwargs["headers"]["SOAPAction"], f'"{g4s.WS}/RequestTransaction"')
+        root = ET.fromstring(kwargs["data"])
+        request = root.find(f"{{{g4s.SOAP}}}Body/{{{g4s.WS}}}RequestTransaction")
+        self.assertEqual([n.text for n in request], [
+            self.key, "SYSTEM_REQUEST", "GT", "1234567", self.key, "A&B",
+            "POST_DOCUMENT_SAT", base64.b64encode(doc).decode(), "ID-1",
+        ])
+
+    def test_errors_and_redaction(self):
+        with patch.object(g4s.requests, "post", return_value=envelope(error=f"NIT inválido {self.key}")):
+            with self.assertRaisesRegex(g4s.G4SError, "NIT inválido") as raised:
+                self.client.issue(b"<DTE/>", "ID-1")
+            self.assertNotIn(self.key, str(raised.exception))
+        with patch.object(g4s.requests, "post", side_effect=requests.Timeout) as post:
+            with self.assertRaises(g4s.G4SError):
+                self.client.issue(b"<DTE/>", "ID-1")
+            post.assert_called_once()
+
+    def test_invalid_responses(self):
+        for content in (b"<html/>", b"<!DOCTYPE x><x/>", b"not XML", envelope(b"x").content.replace(b"eA==", b"*")):
+            with self.assertRaises(g4s.G4SError):
+                g4s.parse_response(content, self.key)

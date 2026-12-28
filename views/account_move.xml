@@ -1,0 +1,93 @@
+<odoo>
+    <record id="g4s_move_form" model="ir.ui.view">
+        <field name="name">account.move.form.g4s</field>
+        <field name="model">account.move</field>
+        <field name="inherit_id" ref="account.view_move_form"/>
+        <field name="arch" type="xml">
+            <button name="button_draft" position="attributes">
+                <attribute name="invisible" add="g4s_uuid" separator=" or "/>
+            </button>
+            <group id="header_right_group" position="inside">
+                <field name="g4s_series" invisible="not g4s_uuid"/>
+                <field name="g4s_number" invisible="not g4s_uuid"/>
+                <field name="g4s_uuid" invisible="not g4s_uuid"/>
+            </group>
+            <page name="invoice_tab" position="after">
+                <page string="FEL G4S" name="g4s"
+                      invisible="not g4s_uuid and (not g4s_journal_type or move_type not in ('out_invoice', 'out_refund', 'in_invoice', 'in_refund'))">
+                    <field name="g4s_export" invisible="1"/>
+                    <div class="alert alert-warning" role="alert"
+                         invisible="(g4s_environment or g4s_company_environment) != 'test'">
+                        Ambiente de pruebas de G4S. Los documentos emitidos aquí son de prueba.
+                    </div>
+                    <group invisible="g4s_uuid">
+                        <group string="Emisión">
+                            <field name="g4s_company_environment" string="Ambiente"/>
+                            <field name="g4s_journal_type" string="Tipo del diario"/>
+                            <field name="g4s_phrase_ids" widget="many2many_tags" readonly="state != 'draft'"
+                                   domain="[('company_id', '=', company_id)]" options="{'no_create': True}"/>
+                            <field name="g4s_id_type" readonly="state != 'draft'" placeholder="NIT del contacto o CF"
+                                   invisible="g4s_export"/>
+                            <field name="g4s_special_id" readonly="state != 'draft'"
+                                   invisible="not g4s_id_type and not g4s_export"/>
+                        </group>
+                        <group string="Complementos" invisible="not g4s_export and move_type != 'out_refund' and g4s_journal_type != 'NDEB' and not debit_origin_id">
+                            <field name="debit_origin_id" invisible="1"/>
+                            <field name="reversed_entry_id" invisible="1"/>
+                            <field name="g4s_consignee_id" invisible="not g4s_export" readonly="state != 'draft'"/>
+                            <field name="g4s_country_name" invisible="not g4s_export" readonly="state != 'draft'"/>
+                            <field name="g4s_origin_id" readonly="state != 'draft'"
+                                   invisible="(move_type != 'out_refund' and g4s_journal_type != 'NDEB') or reversed_entry_id or debit_origin_id or g4s_journal_type == 'NABN'"
+                                   domain="[('company_id', '=', company_id), ('state', '=', 'posted'), ('move_type', '=', 'out_invoice'), ('g4s_uuid', '!=', False)]"
+                                   options="{'no_create': True}"/>
+                            <field name="g4s_adjustment_reason" readonly="state != 'draft'"
+                                   invisible="(move_type != 'out_refund' and g4s_journal_type != 'NDEB' and not debit_origin_id) or g4s_journal_type == 'NABN'"/>
+                        </group>
+                    </group>
+                    <button type="object" name="action_g4s_recover" string="Recuperar de G4S" class="btn-secondary"
+                            groups="account.group_account_invoice" invisible="state != 'draft' or g4s_uuid or not id"
+                            confirm="Se buscará el DTE por ID interno. Si coincide, se contabilizará sin emitir uno nuevo. ¿Continuar?"/>
+                    <group invisible="not g4s_uuid">
+                        <group string="Certificación">
+                            <field name="g4s_environment"/>
+                            <field name="g4s_type"/>
+                            <field name="g4s_internal_id"/>
+                            <field name="g4s_issuer"/>
+                            <field name="g4s_receiver"/>
+                            <field name="g4s_issued_at"/>
+                            <field name="g4s_certified_at"/>
+                        </group>
+                        <group string="Documentos">
+                            <field name="g4s_xml_name" invisible="1"/>
+                            <field name="g4s_pdf_name" invisible="1"/>
+                            <field name="g4s_void_name" invisible="1"/>
+                            <field name="g4s_xml" widget="binary" filename="g4s_xml_name"/>
+                            <field name="g4s_pdf" widget="binary" filename="g4s_pdf_name" invisible="not g4s_pdf"/>
+                            <button type="object" name="action_g4s_download" string="Consultar PDF en G4S"
+                                    class="btn-secondary" groups="account.group_account_invoice"/>
+                            <field name="g4s_voided_at" invisible="not g4s_voided_at"/>
+                            <field name="g4s_void_xml" widget="binary" filename="g4s_void_name" invisible="not g4s_voided_at"/>
+                            <field name="g4s_void_reason" readonly="state != 'posted' or g4s_voided_at"
+                                   groups="account.group_account_manager"/>
+                            <button type="object" name="action_g4s_void" string="Anular en G4S" class="btn-danger"
+                                    groups="account.group_account_manager" invisible="state != 'posted' or g4s_voided_at"
+                                    confirm="Se anulará el DTE en G4S y se cancelará la factura en Odoo. ¿Continuar?"/>
+                        </group>
+                    </group>
+                </page>
+            </page>
+        </field>
+    </record>
+    <record id="g4s_move_list" model="ir.ui.view">
+        <field name="name">account.move.list.g4s</field>
+        <field name="model">account.move</field>
+        <field name="inherit_id" ref="account.view_invoice_tree"/>
+        <field name="arch" type="xml">
+            <field name="invoice_date" position="after">
+                <field name="g4s_series" optional="hide"/>
+                <field name="g4s_number" optional="hide"/>
+                <field name="g4s_uuid" optional="hide"/>
+            </field>
+        </field>
+    </record>
+</odoo>

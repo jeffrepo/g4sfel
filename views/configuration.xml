@@ -1,0 +1,77 @@
+<odoo>
+    <record id="g4s_phrase_list" model="ir.ui.view">
+        <field name="name">g4sfel.phrase.list</field>
+        <field name="model">g4sfel.phrase</field>
+        <field name="arch" type="xml">
+            <list editable="bottom">
+                <field name="name"/>
+                <field name="kind"/>
+                <field name="scenario"/>
+                <field name="resolution" optional="show"/>
+                <field name="resolution_date" optional="show"/>
+                <field name="company_id" groups="base.group_multi_company"/>
+                <field name="active" optional="hide"/>
+            </list>
+        </field>
+    </record>
+    <record id="g4s_phrase_action" model="ir.actions.act_window">
+        <field name="name">Frases FEL G4S</field>
+        <field name="res_model">g4sfel.phrase</field>
+        <field name="view_mode">list</field>
+    </record>
+    <menuitem id="g4s_phrase_menu" name="Frases FEL G4S" parent="account.menu_finance_configuration"
+              action="g4s_phrase_action" groups="account.group_account_manager" sequence="25"/>
+
+    <record id="g4s_company_form" model="ir.ui.view">
+        <field name="name">res.company.form.g4s</field>
+        <field name="model">res.company</field>
+        <field name="inherit_id" ref="base.view_company_form"/>
+        <field name="arch" type="xml">
+            <notebook position="inside">
+                <page name="g4s" string="FEL G4S" groups="base.group_system">
+                    <group>
+                        <group string="Emisión">
+                            <field name="g4s_environment"/>
+                            <field name="g4s_exporter_code"/>
+                            <field name="g4s_phrase_ids" widget="many2many_tags"
+                                   domain="[('company_id', '=', id)]" options="{'no_create': True}"/>
+                        </group>
+                        <group string="Acceso al servicio">
+                            <field name="g4s_test_username" invisible="g4s_environment != 'test'"/>
+                            <field name="g4s_test_requestor" password="True" invisible="g4s_environment != 'test'"/>
+                            <field name="g4s_prod_username" invisible="g4s_environment != 'prod'"/>
+                            <field name="g4s_prod_requestor" password="True" invisible="g4s_environment != 'prod'"/>
+                        </group>
+                    </group>
+                    <div class="alert alert-warning" role="alert" invisible="g4s_environment != 'prod'">
+                        Al contabilizar en diarios G4S se emitirán documentos en producción.
+                    </div>
+                </page>
+            </notebook>
+        </field>
+    </record>
+    <record id="g4s_journal_form" model="ir.ui.view">
+        <field name="name">account.journal.form.g4s</field>
+        <field name="model">account.journal</field>
+        <field name="inherit_id" ref="account.view_account_journal_form"/>
+        <field name="arch" type="xml">
+            <page name="bank_account" position="after">
+                <page name="g4s" string="FEL G4S" invisible="type not in ('sale', 'purchase')">
+                    <group>
+                        <group string="Certificación">
+                            <field name="g4s_dte_type" placeholder="Desactivada"/>
+                            <field name="g4s_export" invisible="g4s_dte_type not in ('FACT', 'FCAM', 'NCRE', 'NDEB')"/>
+                            <field name="g4s_phrase_ids" widget="many2many_tags" invisible="not g4s_dte_type"
+                                   domain="[('company_id', '=', company_id)]" options="{'no_create': True}"/>
+                        </group>
+                        <group string="Establecimiento" invisible="not g4s_dte_type">
+                            <field name="g4s_establishment"/>
+                            <field name="g4s_trade_name" placeholder="Nombre de la sucursal o compañía"/>
+                            <field name="g4s_address_id" placeholder="Dirección de la compañía"/>
+                        </group>
+                    </group>
+                </page>
+            </page>
+        </field>
+    </record>
+</odoo>

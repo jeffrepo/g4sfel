@@ -1,0 +1,14 @@
+<odoo>
+    <template id="report_invoice_g4s" inherit_id="account.report_invoice_document">
+        <xpath expr="//div[@id='informations']" position="after">
+            <div t-if="o.g4s_uuid" class="mb-3">
+                <strong>FEL G4S · <span t-field="o.g4s_type"/></strong>
+                <strong t-if="o.g4s_environment == 'test'"> · PRUEBAS</strong>
+                <strong t-if="o.g4s_voided_at"> · ANULADO</strong>
+                <div>Autorización <span t-field="o.g4s_uuid"/></div>
+                <div>Serie <span t-field="o.g4s_series"/> · Número <span t-field="o.g4s_number"/></div>
+                <div>Certificación <span t-field="o.g4s_certified_at"/></div>
+            </div>
+        </xpath>
+    </template>
+</odoo>

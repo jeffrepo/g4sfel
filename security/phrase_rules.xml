@@ -1,0 +1,7 @@
+<odoo>
+    <record id="g4s_phrase_company" model="ir.rule">
+        <field name="name">Frases FEL G4S por compañía</field>
+        <field name="model_id" ref="model_g4sfel_phrase"/>
+        <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+    </record>
+</odoo>

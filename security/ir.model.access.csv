@@ -1,0 +1,5 @@
+id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
+phrase_user,Frases G4S facturación,model_g4sfel_phrase,account.group_account_invoice,1,0,0,0
+phrase_read,Frases G4S consulta,model_g4sfel_phrase,account.group_account_readonly,1,0,0,0
+phrase_manager,Frases G4S administración,model_g4sfel_phrase,account.group_account_manager,1,1,1,1
+phrase_settings,Frases G4S configuración,model_g4sfel_phrase,base.group_system,1,1,1,1

@@ -1,0 +1,319 @@
+import base64
+from unittest.mock import patch
+from uuid import uuid4
+
+import requests
+from lxml import etree as ET
+
+from odoo import Command, fields
+from odoo.addons.account.tests.common import AccountTestInvoicingCommon
+from odoo.exceptions import AccessError, UserError
+from odoo.tests import tagged
+from odoo.tests.common import new_test_user
+
+from ..models.dte import child, serialize
+from ..services import g4s
+from .test_g4s import envelope
+from .xml_schemas import validate_unsigned
+
+
+@tagged("post_install", "-at_install")
+class TestInvoices(AccountTestInvoicingCommon):
+    country_code = "GT"
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.company = cls.env.company
+        state = cls.env["res.country.state"].search([("country_id", "=", cls.env.ref("base.gt").id)], limit=1)
+        if not state:
+            state = cls.env["res.country.state"].create({
+                "country_id": cls.env.ref("base.gt").id, "name": "Guatemala", "code": "GT",
+            })
+        cls.company.with_context(no_vat_validation=True).write({
+            "vat": "1234567-8", "street": "Calle 1", "city": "Guatemala", "state_id": state.id, "zip": "01001",
+            "g4s_test_requestor": str(uuid4()), "g4s_environment": "test",
+        })
+        cls.journal = cls.company_data["default_journal_sale"]
+        cls.journal.g4s_dte_type = "FACT"
+        cls.vat = cls.tax_sale_a.copy({"name": "IVA excluido G4S", "amount": 12, "price_include_override": "tax_excluded"})
+
+    def setUp(self):
+        super().setUp()
+        self.documents = {}
+        self.calls = []
+        mock = patch.object(g4s.requests, "post", side_effect=self.fake_service)
+        self.http = mock.start()
+        self.addCleanup(mock.stop)
+
+    def fake_service(self, url, data, **kwargs):
+        self.assertEqual(url, g4s.ENDPOINTS["test"])
+        request = ET.fromstring(data).find(".//{*}RequestTransaction")
+        transaction, cmd, value, extra = [request.findtext("{*}" + key) for key in ("Transaction", "Data1", "Data2", "Data3")]
+        self.calls.append(cmd if transaction == "SYSTEM_REQUEST" else transaction)
+        if transaction == "LOOKUP_ISSUED_INTERNAL_ID":
+            self.assertEqual((value, extra), ("", "XML PDF"))
+            guid = self.documents[cmd]
+            return envelope(f'<Result UUID="{guid}"/>'.encode())
+        if transaction == "GET_DOCUMENT":
+            self.assertEqual((value, extra), ("", "XML PDF"))
+            return envelope(self.documents[cmd], b"%PDF-1.5\n", cmd)
+        validate_unsigned(base64.b64decode(value))
+        if cmd == "VOID_DOCUMENT":
+            self.assertEqual(extra, "XML")
+            return envelope(base64.b64decode(value))
+        self.assertEqual(cmd, "POST_DOCUMENT_SAT")
+        self.assertNotIn(extra, self.documents)
+        root = ET.fromstring(base64.b64decode(value))
+        guid = str(uuid4()).upper()
+        cert = child(root.find(".//{*}DTE"), "Certificacion")
+        child(cert, "NumeroAutorizacion", guid, Serie=guid[:8], Numero="10001")
+        child(cert, "FechaHoraCertificacion", "2026-01-10T12:00:00-06:00")
+        self.documents[extra] = guid
+        self.documents[guid] = serialize(root)
+        return envelope(self.documents[guid], guid=guid)
+
+    def invoice(self, taxes=None, price=100, **kwargs):
+        taxes = self.vat if taxes is None else taxes
+        return self.env["account.move"].create({
+            "move_type": "out_invoice", "partner_id": self.partner_a.id,
+            "journal_id": self.journal.id, "invoice_date": fields.Date.today(),
+            "invoice_line_ids": [Command.create({
+                "product_id": self.product_a.id, "name": "Café & té", "quantity": 2,
+                "price_unit": price, "tax_ids": [Command.set(taxes.ids)],
+            })],
+            **kwargs,
+        })
+
+    def test_post_download_and_void(self):
+        move = self.invoice()
+        move.action_post()
+        self.assertEqual(move.state, "posted")
+        self.assertEqual(move.g4s_uuid, self.documents[move.g4s_internal_id])
+        self.assertEqual(move.g4s_issuer, "12345678")
+        self.assertFalse(move.g4s_pdf)
+        root = ET.fromstring(base64.b64decode(move.g4s_xml))
+        self.assertEqual(root.findtext(".//{*}GranTotal"), "224.000000")
+        self.assertEqual(root.findtext(".//{*}MontoImpuesto"), "24.000000")
+        self.assertEqual(root.findtext(".//{*}Descripcion"), "Café & té")
+        move.action_g4s_download()
+        self.assertTrue(base64.b64decode(move.g4s_pdf).startswith(b"%PDF"))
+        with self.assertRaises(UserError):
+            move.button_draft()
+        with self.assertRaises(AccessError):
+            move.g4s_uuid = "alterado"
+        with self.assertRaises(UserError):
+            move.action_g4s_void()
+        move.g4s_void_reason = "Error de digitación"
+        move.action_g4s_void()
+        self.assertEqual(move.state, "cancel")
+        self.assertTrue(move.g4s_voided_at)
+        void = ET.fromstring(base64.b64decode(move.g4s_void_xml)).find(".//{*}DatosGenerales")
+        self.assertEqual(void.get("FechaEmisionDocumentoAnular"), move.g4s_issued_at)
+        self.assertEqual(void.get("NumeroDocumentoAAnular"), move.g4s_uuid)
+        self.assertEqual(self.calls, ["POST_DOCUMENT_SAT", "GET_DOCUMENT", "VOID_DOCUMENT"])
+        self.assertFalse(move.copy().g4s_uuid)
+
+    def test_recover_after_timeout(self):
+        move = self.invoice()
+        def lost_response(*args, **kwargs):
+            self.fake_service(*args, **kwargs)
+            raise requests.Timeout
+        self.http.side_effect = lost_response
+        with self.assertRaises(UserError), self.env.cr.savepoint():
+            move.action_post()
+        self.assertEqual(move.state, "draft")
+        self.http.side_effect = self.fake_service
+        move.action_g4s_recover()
+        self.assertEqual(move.state, "posted")
+        self.assertEqual(move.g4s_uuid, self.documents[move._g4s_id()])
+        self.assertEqual(self.calls, ["POST_DOCUMENT_SAT", "LOOKUP_ISSUED_INTERNAL_ID", "GET_DOCUMENT"])
+
+    def test_rejected_void_keeps_invoice_posted(self):
+        move = self.invoice()
+        move.action_post()
+        move.g4s_void_reason = "Prueba"
+        self.http.side_effect = lambda *args, **kwargs: envelope(error="Rechazo")
+        with self.assertRaisesRegex(UserError, "Rechazo"):
+            move.action_g4s_void()
+        self.assertEqual(move.state, "posted")
+        self.assertFalse(move.g4s_voided_at)
+
+    def test_journal_without_g4s(self):
+        self.journal.g4s_dte_type = False
+        move = self.invoice()
+        move.action_post()
+        move.button_draft()
+        self.http.assert_not_called()
+
+    def test_phrases_and_discount(self):
+        phrases = self.env["g4sfel.phrase"].create([
+            {"name": "General", "kind": 1, "scenario": 1}, {"name": "Adicional", "kind": 2, "scenario": 1},
+        ])
+        self.company.g4s_phrase_ids = phrases[0]
+        move = self.invoice(taxes=self.tax_sale_a, price=112)
+        move.g4s_phrase_ids = phrases
+        move.invoice_line_ids.discount = 10
+        move.action_post()
+        root = ET.fromstring(base64.b64decode(move.g4s_xml))
+        self.assertEqual(len(root.findall(".//{*}Frase")), 2)
+        self.assertEqual(root.findtext(".//{*}Descuento"), "22.400000")
+        self.assertEqual(root.findtext(".//{*}GranTotal"), "201.600000")
+        with self.assertRaises(UserError):
+            move.g4s_phrase_ids = False
+        with self.assertRaises(UserError):
+            phrases[0].kind = 4
+
+    def test_credit_note(self):
+        move = self.invoice()
+        move.action_post()
+        credit = move._reverse_moves()
+        credit.action_post()
+        self.assertEqual(credit.g4s_type, "NCRE")
+        note = ET.fromstring(base64.b64decode(credit.g4s_xml)).find(".//{*}ReferenciasNota")
+        self.assertEqual(note.get("NumeroAutorizacionDocumentoOrigen"), move.g4s_uuid)
+
+    def test_export_and_terms(self):
+        self.journal.write({"g4s_dte_type": "FCAM", "g4s_export": True})
+        self.partner_a.write({"country_id": self.env.ref("base.us").id, "street": "1st Avenue"})
+        move = self.invoice(
+            taxes=self.env["account.tax"], g4s_special_id="EXT123", g4s_country_name="Estados Unidos",
+            invoice_payment_term_id=self.pay_terms_b.id,
+        )
+        move.action_post()
+        root = ET.fromstring(base64.b64decode(move.g4s_xml))
+        self.assertEqual(root.findtext(".//{*}PaisConsignatario"), "Estados Unidos")
+        self.assertEqual(root.findtext(".//{*}CodigoUnidadGravable"), "2")
+        self.assertEqual(len(root.findall(".//{*}Abono")), 2)
+        self.assertEqual(root.find(".//{*}Receptor").get("TipoEspecial"), "EXT")
+
+    def test_untaxed_documents(self):
+        for kind in ("FPEQ", "FCAP", "RECI", "RDON", "NABN"):
+            with self.subTest(kind=kind):
+                self.journal.g4s_dte_type = kind
+                move = self.invoice(taxes=self.env["account.tax"], move_type="out_refund" if kind == "NABN" else "out_invoice")
+                move.action_post()
+                root = ET.fromstring(base64.b64decode(move.g4s_xml))
+                self.assertIsNone(root.find(".//{*}Impuestos"))
+                self.assertEqual(move.g4s_type, kind)
+
+    def test_special_invoice(self):
+        journal = self.company_data["default_journal_purchase"]
+        journal.g4s_dte_type = "FESP"
+        taxes = self.tax_purchase_a | self.env["account.tax"].search([
+            ("company_id", "=", self.company.id), ("type_tax_use", "=", "purchase"),
+            ("amount", "in", [-5, -12]),
+        ])
+        move = self.invoice(taxes=taxes, price=112, move_type="in_invoice", journal_id=journal.id,
+                            g4s_id_type="CUI", g4s_special_id="1234567890123")
+        move.action_post()
+        root = ET.fromstring(base64.b64decode(move.g4s_xml))
+        self.assertEqual(root.findtext(".//{*}GranTotal"), "224.000000")
+        self.assertEqual(root.findtext(".//{*}RetencionIVA"), "24.000000")
+        self.assertEqual(root.findtext(".//{*}RetencionISR"), "10.000000")
+        self.assertEqual(root.findtext(".//{*}TotalMenosRetenciones"), "190.000000")
+
+    def test_debit_note(self):
+        origin = self.invoice()
+        origin.action_post()
+        move = self.invoice(debit_origin_id=origin.id)
+        move.action_post()
+        self.assertEqual(move.g4s_type, "NDEB")
+        root = ET.fromstring(base64.b64decode(move.g4s_xml))
+        self.assertEqual(root.find(".//{*}ReferenciasNota").get("NumeroAutorizacionDocumentoOrigen"), origin.g4s_uuid)
+
+    def test_recovery_rejects_changed_line(self):
+        move = self.invoice()
+        with self.assertRaises(RuntimeError), self.env.cr.savepoint():
+            move.action_post()
+            raise RuntimeError("rollback")
+        move.invoice_line_ids.name = "Otro producto"
+        with self.assertRaisesRegex(UserError, "Items"):
+            move.action_g4s_recover()
+        self.assertEqual(move.state, "draft")
+        self.assertFalse(move.g4s_uuid)
+
+    def test_unsupported_tax_stops_before_sending_batch(self):
+        other = self.vat.copy({"name": "Otro impuesto", "amount": 15})
+        moves = self.invoice() | self.invoice(taxes=other)
+        with self.assertRaisesRegex(UserError, "no está admitido"):
+            moves.action_post()
+        self.http.assert_not_called()
+        self.assertEqual(set(moves.mapped("state")), {"draft"})
+
+    def test_invoice_user(self):
+        user = new_test_user(self.env, login="g4s_invoice", groups="account.group_account_invoice",
+                             company_id=self.company.id)
+        move = self.invoice().with_user(user)
+        with self.assertRaises(AccessError):
+            move.company_id.read(["g4s_test_requestor"])
+        move.action_post()
+        self.assertEqual(move.state, "posted")
+        with self.assertRaises(AccessError):
+            move.action_g4s_void()
+        self.assertEqual(self.calls, ["POST_DOCUMENT_SAT"])
+
+    def test_no_issue_on_future_soft_post(self):
+        future = fields.Date.add(fields.Date.today(), months=1)
+        move = self.invoice(invoice_date=future, date=future)
+        move._post(soft=True)
+        self.assertEqual(move.state, "draft")
+        self.http.assert_not_called()
+
+    def test_round_globally(self):
+        self.company.tax_calculation_rounding_method = "round_globally"
+        move = self.invoice(taxes=self.tax_sale_a, price=2.13)
+        move.invoice_line_ids.quantity = 1
+        move.invoice_line_ids.copy({"move_id": move.id})
+        move.action_post()
+        root = ET.fromstring(base64.b64decode(move.g4s_xml))
+        self.assertEqual(root.findtext(".//{*}GranTotal"), "4.260000")
+        self.assertEqual(len(root.findall(".//{*}Item")), 2)
+
+    def test_neutralized_database(self):
+        self.env["ir.config_parameter"].sudo().set_param("database.is_neutralized", "true")
+        self.company.write({"g4s_environment": "prod", "g4s_prod_requestor": str(uuid4())})
+        move = self.invoice()
+        with self.assertRaisesRegex(UserError, "neutralizada"):
+            move.action_post()
+        self.assertEqual(move.state, "draft")
+        self.http.assert_not_called()
+
+    def test_report(self):
+        move = self.invoice()
+        move.action_post()
+        html, _format = self.env["ir.actions.report"]._render_qweb_html("account.account_invoices", move.ids)
+        self.assertIn(move.g4s_uuid.encode(), html)
+        self.assertIn(b"PRUEBAS", html)
+        self.assertEqual(move.g4s_pdf_name, f"{move.g4s_uuid}.pdf")
+
+    def test_no_manual_certificate_or_post(self):
+        move = self.invoice()
+        with self.assertRaises(UserError):
+            move.write({"state": "posted"})
+        with self.assertRaises(AccessError):
+            move.with_context(default_g4s_uuid=str(uuid4())).copy()
+        self.http.assert_not_called()
+
+    def test_wrong_response_does_not_attach(self):
+        move = self.invoice()
+        def different_invoice(*args, **kwargs):
+            self.fake_service(*args, **kwargs)
+            guid = self.documents[move._g4s_id()]
+            return envelope(self.documents[guid].replace(b"224.000000", b"225.000000"), guid=guid)
+        self.http.side_effect = different_invoice
+        with self.assertRaisesRegex(UserError, "no coincide"):
+            move.action_post()
+        self.assertEqual(move.state, "draft")
+        self.assertFalse(move.g4s_uuid)
+
+    def test_phrase_company(self):
+        other = self.env["res.company"].sudo().create({"name": "Otra compañía FEL"})
+        phrase = self.env["g4sfel.phrase"].sudo().create({
+            "company_id": other.id, "name": "Solo otra compañía", "kind": 1, "scenario": 1,
+        })
+        with self.assertRaises(UserError), self.env.cr.savepoint():
+            self.company.sudo().g4s_phrase_ids = phrase
+        with self.assertRaises(UserError), self.env.cr.savepoint():
+            self.invoice().sudo().g4s_phrase_ids = phrase
+        self.http.assert_not_called()
