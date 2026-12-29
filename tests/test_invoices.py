@@ -206,6 +206,58 @@ class TestInvoices(AccountTestInvoicingCommon):
         with self.assertRaises(UserError):
             phrases[0].kind = 4
 
+    def test_quarterly_phrase_ignores_legacy_resolution(self):
+        phrase = self.env["g4sfel.phrase"].create({
+            "name": "Frase 1", "kind": 1, "scenario": 1,
+            "resolution": "1", "resolution_date": "2026-12-29",
+        })
+        self.journal.g4s_phrase_ids = phrase
+        move = self.invoice()
+        move.action_post()
+        root = ET.fromstring(base64.b64decode(move.g4s_xml))
+        self.assertEqual(root.find(".//{*}Frase").attrib, {"TipoFrase": "1", "CodigoEscenario": "1"})
+        self.assertEqual(self.calls, ["POST_DOCUMENT_SAT"])
+        self.assertEqual(phrase.resolution, "1")
+
+    def test_direct_payment_resolution(self):
+        phrase = self.env["g4sfel.phrase"].create({
+            "name": "Pago directo", "kind": 1, "scenario": 3,
+            "resolution": "SAT-1234", "resolution_date": "2025-02-01",
+        })
+        self.company.g4s_phrase_ids = phrase
+        move = self.invoice()
+        move.action_post()
+        root = ET.fromstring(base64.b64decode(move.g4s_xml))
+        self.assertEqual(root.find(".//{*}Frase").attrib, {
+            "TipoFrase": "1", "CodigoEscenario": "3",
+            "NumeroResolucion": "SAT-1234", "FechaResolucion": "2025-02-01",
+        })
+
+    def test_electronic_regime_resolution_without_date(self):
+        for scenario, number in ((1, "1234"), (2, "X" * 50)):
+            phrase = self.env["g4sfel.phrase"].create({
+                "name": "Régimen electrónico", "kind": 7, "scenario": scenario, "resolution": number,
+            })
+            move = self.invoice(g4s_phrase_ids=[Command.set(phrase.ids)])
+            move.action_post()
+            root = ET.fromstring(base64.b64decode(move.g4s_xml))
+            self.assertEqual(root.find(".//{*}Frase").attrib, {
+                "TipoFrase": "7", "CodigoEscenario": str(scenario), "NumeroResolucion": number,
+            })
+
+    def test_invalid_resolution(self):
+        for number in (False, "1", "123", "A   B", "X" * 51):
+            with self.subTest(number=number), self.assertRaisesRegex(ValidationError, "4 a 50"), self.env.cr.savepoint():
+                self.env["g4sfel.phrase"].create({
+                    "name": "Pago directo", "kind": 1, "scenario": 3,
+                    "resolution": number, "resolution_date": "2025-02-01",
+                })
+        with self.assertRaisesRegex(ValidationError, "fecha de resolución"), self.env.cr.savepoint():
+            self.env["g4sfel.phrase"].create({
+                "name": "Pago directo", "kind": 1, "scenario": 3, "resolution": "1234",
+            })
+        self.http.assert_not_called()
+
     def test_credit_note(self):
         move = self.invoice()
         move.action_post()

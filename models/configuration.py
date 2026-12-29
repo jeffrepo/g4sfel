@@ -119,7 +119,11 @@ class Phrase(models.Model):
     name = fields.Char("Descripción", required=True)
     kind = fields.Integer("Tipo de frase", required=True)
     scenario = fields.Integer("Código de escenario", required=True)
-    resolution = fields.Char("Número de resolución")
+    requires_resolution = fields.Boolean(compute="_compute_resolution_requirements")
+    requires_resolution_date = fields.Boolean(compute="_compute_resolution_requirements")
+    resolution = fields.Char(
+        "Número de resolución", help="Número asignado por la SAT, de 4 a 50 caracteres.",
+    )
     resolution_date = fields.Date("Fecha de resolución")
     active = fields.Boolean("Activa", default=True)
     company_id = fields.Many2one(
@@ -140,11 +144,45 @@ class Phrase(models.Model):
         for phrase in self:
             phrase.display_name = f"{phrase.kind}/{phrase.scenario} · {phrase.name or ''}"
 
-    @api.constrains("resolution", "resolution_date")
+    @api.depends("kind", "scenario")
+    def _compute_resolution_requirements(self):
+        # Catálogo de frases SAT 0.6.0: contieneResolucion y contieneFechaResolucion.
+        for phrase in self:
+            code = (phrase.kind, phrase.scenario)
+            phrase.requires_resolution = code in {(1, 3), (7, 1), (7, 2)}
+            phrase.requires_resolution_date = code == (1, 3)
+
+    @api.onchange("kind", "scenario")
+    def _onchange_resolution_requirements(self):
+        if not self.requires_resolution:
+            self.resolution = False
+        if not self.requires_resolution_date:
+            self.resolution_date = False
+
+    def _resolution_attributes(self):
+        self.ensure_one()
+        # Las frases de versiones anteriores pueden tener datos que no les corresponden.
+        if not self.requires_resolution:
+            return {}
+        number = " ".join((self.resolution or "").split())
+        if not 4 <= len(number) <= 50:
+            raise ValidationError(_(
+                "La frase %(phrase)s requiere un número de resolución de la SAT de 4 a 50 caracteres.",
+                phrase=self.display_name,
+            ))
+        attrs = {"NumeroResolucion": number}
+        if self.requires_resolution_date:
+            if not self.resolution_date:
+                raise ValidationError(_(
+                    "Complete la fecha de resolución de la frase %(phrase)s.", phrase=self.display_name,
+                ))
+            attrs["FechaResolucion"] = fields.Date.to_string(self.resolution_date)
+        return attrs
+
+    @api.constrains("kind", "scenario", "resolution", "resolution_date")
     def _check_resolution(self):
         for phrase in self:
-            if bool(phrase.resolution) != bool(phrase.resolution_date):
-                raise ValidationError(_("Complete el número y la fecha de la resolución."))
+            phrase._resolution_attributes()
 
     def _check_in_use(self):
         for model in ("account.move", "account.journal", "res.company"):

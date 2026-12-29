@@ -9,7 +9,7 @@ El módulo es independiente de Infile. Se instala desde la raíz de este reposit
 1. Clone la rama `19.0` en una carpeta llamada `g4sfel` dentro de su ruta de módulos. Odoo debe encontrar `g4sfel/__manifest__.py`.
 2. Actualice la lista de aplicaciones, quite el filtro de aplicaciones e instale **G4S FEL Guatemala**. Depende de `account` y `account_debit_note`. Usa `requests` y `lxml` del entorno de Odoo.
 3. En **Ajustes → Usuarios y compañías → Compañías → FEL G4S**, un administrador de ajustes selecciona **Pruebas**, verifica la **URL de pruebas** y registra el **Requestor** (GUID) y el **Usuario** proporcionados por G4S. Use el NIT del emisor autorizado para ese ambiente en la ficha de la compañía. G4S recibe ese NIT sin guion en `Entity` y el mismo GUID en `Requestor` y `User`. La contraseña de acceso al portal web no se usa en la conexión SOAP.
-4. En **Contabilidad → Configuración → Frases FEL G4S**, cree las combinaciones de tipo y escenario que correspondan. Si una frase requiere resolución, complete número y fecha. Puede seleccionar frases predeterminadas en la compañía. Las frases elegidas en el diario reemplazan esas predeterminadas. La factura agrega sus etiquetas sin repetirlas.
+4. En **Contabilidad → Configuración → Frases FEL G4S**, cree las combinaciones de tipo y escenario que correspondan. Puede seleccionar frases predeterminadas en la compañía. Las frases elegidas en el diario reemplazan esas predeterminadas. La factura agrega sus etiquetas sin repetirlas.
 5. En **Contabilidad → Configuración → Diarios → FEL G4S**, seleccione el tipo de DTE, el código de establecimiento y el nombre comercial. La dirección del establecimiento se toma del contacto elegido o de la compañía y requiere calle, código postal numérico, municipio y departamento.
 6. Guarde un borrador y revise la pestaña **FEL G4S** antes de contabilizar. Un diario sin tipo de DTE conserva el comportamiento normal de Odoo. Habilite un solo certificador por diario para evitar envíos duplicados.
 
@@ -27,6 +27,21 @@ Use la dirección HTTPS del servicio en un subdominio de `g4sdocumenta.com`. Si 
 Antes de emitir en producción, confirme los datos de producción con G4S. Seleccione **Producción**, revise la URL, complete el usuario y el Requestor de ese ambiente y guarde. Una vez configurados ambos, basta con cambiar **Ambiente G4S** y guardar. Las consultas y anulaciones de documentos certificados usan el ambiente de emisión. Para recuperar un borrador tras una interrupción, conserve el ambiente en que se intentó emitir.
 
 Solo el grupo de ajustes puede editar las URL y credenciales. El Requestor se muestra enmascarado y se almacena en la base de datos. Proteja también las copias de seguridad. La neutralización de Odoo elimina las credenciales de producción y selecciona pruebas.
+
+## Frases y resoluciones
+
+Para probar una factura **FACT** de un emisor sujeto a pagos trimestrales del ISR, cree la frase **Sujeto a pagos trimestrales ISR**, tipo **1**, escenario **1**. Deje vacíos el número y la fecha de resolución. Seleccione la frase en **Contabilidad → Configuración → Diarios → FEL G4S → Frases del diario**. Confirme el régimen del NIT de pruebas con G4S antes de elegir el escenario.
+
+El [catálogo de frases de la SAT](https://github.com/notificacioneselectfel/Catalogo-FEL/blob/main/Catalogos/CatalogoFrases-0.6.0.json) determina los campos que se muestran y se envían al certificador.
+
+| Tipo y escenario | Número de resolución | Fecha de resolución |
+| --- | --- | --- |
+| 1/1 · Pagos trimestrales, 1/2 · Retención definitiva y 1/4 · Exento | Se omite | Se omite |
+| 1/3 · Pago directo | Obligatorio | Obligatoria |
+| 7/1 y 7/2 · Regímenes electrónicos | Obligatorio | Se omite |
+| Demás frases del catálogo | Se omite | Se omite |
+
+Cuando corresponde, el número debe tener de 4 a 50 caracteres según el [esquema del DTE](https://github.com/notificacioneselectfel/Catalogo-FEL/blob/main/XSD/GT_Documento-0.2.1.xsd#L365-L386). Use el número asignado por la SAT. A partir de la versión `19.0.1.1.1`, si la frase 1/1 ya tenía esos datos guardados, se omiten en el XML sin borrar la configuración ni modificar documentos certificados.
 
 ## Documentos
 

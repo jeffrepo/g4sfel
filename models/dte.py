@@ -143,10 +143,10 @@ class AccountMoveDTE(models.Model):
             for phrase in phrases:
                 if phrase.company_id != company:
                     raise UserError(_("Use únicamente frases de la compañía de la factura."))
-                attrs = {"TipoFrase": str(phrase.kind), "CodigoEscenario": str(phrase.scenario)}
-                if phrase.resolution:
-                    attrs.update(NumeroResolucion=phrase.resolution, FechaResolucion=str(phrase.resolution_date))
-                child(tags, "Frase", **attrs)
+                child(
+                    tags, "Frase", TipoFrase=str(phrase.kind), CodigoEscenario=str(phrase.scenario),
+                    **phrase._resolution_attributes(),
+                )
 
     def _g4s_items(self, emission, kind):
         bases, _tax_lines = self._get_rounded_base_and_tax_lines()
