@@ -58,6 +58,27 @@ class TestSoap(TransactionCase):
                 self.client.issue(b"<DTE/>", "ID-1")
             post.assert_called_once()
 
+    def test_service_url(self):
+        url = "https://PruebasFEL.g4sdocumenta.com:443/nuevaRuta/FactWS.asmx?WSDL"
+        client = g4s.Client("test", "1234567", self.key, "A&B", url=url)
+        with patch.object(g4s.requests, "post", return_value=envelope()) as post:
+            client.get(str(uuid4()))
+        self.assertEqual(post.call_args.args[0], "https://pruebasfel.g4sdocumenta.com/nuevaRuta/FactWS.asmx")
+        self.assertFalse(post.call_args.kwargs["allow_redirects"])
+
+    def test_invalid_service_urls(self):
+        for url in (
+            "", "http://pruebasfel.g4sdocumenta.com/service.asmx",
+            "https://pruebasfel.g4sdocumenta.com/invoice/login.aspx",
+            "https://pruebasfel.g4sdocumenta.com.example.org/service.asmx",
+            "https://user@pruebasfel.g4sdocumenta.com/service.asmx",
+            "https://pruebasfel.g4sdocumenta.com/service.asmx?token=value",
+            "https://pruebasfel.g4sdocumenta.com/service.asmx#fragment",
+            g4s.ENDPOINTS["prod"],
+        ):
+            with self.subTest(url=url), self.assertRaises(g4s.G4SError):
+                g4s.Client("test", "1234567", self.key, "A&B", url=url)
+
     def test_invalid_responses(self):
         for content in (b"<html/>", b"<!DOCTYPE x><x/>", b"not XML", envelope(b"x").content.replace(b"eA==", b"*")):
             with self.assertRaises(g4s.G4SError):

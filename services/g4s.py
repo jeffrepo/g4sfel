@@ -3,6 +3,7 @@ import base64
 import binascii
 import re
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import requests
@@ -19,6 +20,26 @@ ENDPOINTS = {
 
 class G4SError(Exception):
     """Error que se puede mostrar al operador."""
+
+
+def service_url(environment, value):
+    """Validar el destino antes de enviar el Requestor y los datos del DTE."""
+    match = re.fullmatch(
+        r"https://(?P<host>(?:[a-z0-9-]+\.)+g4sdocumenta\.com)(?::443)?"
+        r"(?P<path>(?:/[\w.-]+)+\.asmx)(?:\?wsdl)?",
+        (value or "").strip(), flags=re.IGNORECASE | re.ASCII,
+    )
+    if not match:
+        raise G4SError(
+            "Ingrese la URL HTTPS del servicio G4S en un subdominio de g4sdocumenta.com "
+            "con terminación .asmx o .asmx?WSDL."
+        )
+    host = match["host"].lower()
+    for name, endpoint in ENDPOINTS.items():
+        if name != environment and host == urlsplit(endpoint).hostname:
+            raise G4SError("La URL del servicio G4S corresponde al otro ambiente.")
+    # ?WSDL describe el contrato. Las transacciones SOAP se envían al servicio .asmx.
+    return f"https://{host}{match['path']}"
 
 
 def parse_xml(content):
@@ -103,8 +124,8 @@ def lookup_uuid(response):
 
 
 class Client:
-    def __init__(self, environment, nit, requestor, username):
-        self.url = ENDPOINTS[environment]
+    def __init__(self, environment, nit, requestor, username, *, url=None):
+        self.url = service_url(environment, ENDPOINTS[environment] if url is None else url)
         self.nit = nit
         self.requestor = requestor
         self.username = username

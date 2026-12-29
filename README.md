@@ -8,17 +8,25 @@ El módulo es independiente de Infile. Se instala desde la raíz de este reposit
 
 1. Clone la rama `19.0` en una carpeta llamada `g4sfel` dentro de su ruta de módulos. Odoo debe encontrar `g4sfel/__manifest__.py`.
 2. Actualice la lista de aplicaciones, quite el filtro de aplicaciones e instale **G4S FEL Guatemala**. Depende de `account` y `account_debit_note`. Usa `requests` y `lxml` del entorno de Odoo.
-3. En **Ajustes → Usuarios y compañías → Compañías → FEL G4S**, un administrador de ajustes selecciona **Pruebas** y registra el **Requestor** (GUID) y el **Usuario** proporcionados por G4S. Use el NIT del emisor autorizado para ese ambiente en la ficha de la compañía. G4S recibe ese NIT sin guion en `Entity` y el mismo GUID en `Requestor` y `User`.
+3. En **Ajustes → Usuarios y compañías → Compañías → FEL G4S**, un administrador de ajustes selecciona **Pruebas**, verifica la **URL de pruebas** y registra el **Requestor** (GUID) y el **Usuario** proporcionados por G4S. Use el NIT del emisor autorizado para ese ambiente en la ficha de la compañía. G4S recibe ese NIT sin guion en `Entity` y el mismo GUID en `Requestor` y `User`. La contraseña de acceso al portal web no se usa en la conexión SOAP.
 4. En **Contabilidad → Configuración → Frases FEL G4S**, cree las combinaciones de tipo y escenario que correspondan. Si una frase requiere resolución, complete número y fecha. Puede seleccionar frases predeterminadas en la compañía. Las frases elegidas en el diario reemplazan esas predeterminadas. La factura agrega sus etiquetas sin repetirlas.
 5. En **Contabilidad → Configuración → Diarios → FEL G4S**, seleccione el tipo de DTE, el código de establecimiento y el nombre comercial. La dirección del establecimiento se toma del contacto elegido o de la compañía y requiere calle, código postal numérico, municipio y departamento.
 6. Guarde un borrador y revise la pestaña **FEL G4S** antes de contabilizar. Un diario sin tipo de DTE conserva el comportamiento normal de Odoo. Habilite un solo certificador por diario para evitar envíos duplicados.
 
-El ambiente inicial es **Pruebas**. Las credenciales de producción se configuran por separado. El campo Requestor se muestra enmascarado y se restringe al grupo de ajustes. Se almacena en la base de datos, por lo que debe proteger también las copias de seguridad. La neutralización de Odoo elimina las credenciales de producción y selecciona pruebas.
+## URL del servicio y cambio de ambiente
 
-| Ambiente | Servicio |
+Cada compañía conserva una URL, un usuario y un Requestor por ambiente. El selector **Ambiente G4S** muestra los campos correspondientes en **Acceso al servicio**. El ambiente inicial es **Pruebas**. Al actualizar el módulo con `-u g4sfel`, las compañías existentes reciben las URL predeterminadas y conservan su ambiente y credenciales.
+
+| Ambiente | URL predeterminada del servicio SOAP |
 | --- | --- |
 | Pruebas | `https://pruebasfel.g4sdocumenta.com/webservicefront/factwsfront.asmx` |
 | Producción | `https://fel.g4sdocumenta.com/webservicefront/factwsfront.asmx` |
+
+Use la dirección HTTPS del servicio en un subdominio de `g4sdocumenta.com`. Si la dirección proporcionada termina en `.asmx?WSDL`, el módulo retira `?WSDL` al enviar la transacción. Se rechazan la página de acceso al portal, los servidores predeterminados del ambiente opuesto y el uso de la misma URL en ambos ambientes.
+
+Antes de emitir en producción, confirme los datos de producción con G4S. Seleccione **Producción**, revise la URL, complete el usuario y el Requestor de ese ambiente y guarde. Una vez configurados ambos, basta con cambiar **Ambiente G4S** y guardar. Las consultas y anulaciones de documentos certificados usan el ambiente de emisión. Para recuperar un borrador tras una interrupción, conserve el ambiente en que se intentó emitir.
+
+Solo el grupo de ajustes puede editar las URL y credenciales. El Requestor se muestra enmascarado y se almacena en la base de datos. Proteja también las copias de seguridad. La neutralización de Odoo elimina las credenciales de producción y selecciona pruebas.
 
 ## Documentos
 
@@ -57,7 +65,7 @@ En una base de pruebas con la localización de Guatemala instalada, ejecute
 odoo-bin -d base_pruebas -i l10n_gt,g4sfel --test-tags /g4sfel --stop-after-init
 ```
 
-Para un módulo ya instalado use `-u g4sfel`. Las pruebas simulan el transporte HTTP y no requieren credenciales. Cubren emisión, impuestos, complementos, rechazos, recuperación, permisos, documentos futuros, anulación y el reporte de factura.
+Para un módulo ya instalado use `-u g4sfel`. Las pruebas simulan el transporte HTTP y no requieren credenciales. Cubren las URL por ambiente, el cambio de ambiente, emisión, impuestos, complementos, rechazos, recuperación, permisos, documentos futuros, anulación y el reporte de factura.
 
 Para validar también la estructura de los XML, defina `G4SFEL_XSD_DIR` con la ruta absoluta de la carpeta [XSD del catálogo FEL de la SAT](https://github.com/notificacioneselectfel/Catalogo-FEL/tree/main/XSD). El validador de pruebas importa los complementos y el esquema de firma local. Para el XML previo a la firma, excluye los nodos de firma y normaliza las anclas de expresiones regulares que libxml2 interpreta como caracteres literales. Los ajustes se hacen en memoria. La exportación incluye `PaisConsignatario` y la solicitud de anulación se genera antes de la certificación.
 

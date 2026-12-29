@@ -37,10 +37,16 @@
                                    domain="[('company_id', '=', id)]" options="{'no_create': True}"/>
                         </group>
                         <group string="Acceso al servicio">
+                            <field name="g4s_test_url" invisible="g4s_environment != 'test'"/>
                             <field name="g4s_test_username" invisible="g4s_environment != 'test'"/>
                             <field name="g4s_test_requestor" password="True" invisible="g4s_environment != 'test'"/>
+                            <field name="g4s_prod_url" invisible="g4s_environment != 'prod'"/>
                             <field name="g4s_prod_username" invisible="g4s_environment != 'prod'"/>
                             <field name="g4s_prod_requestor" password="True" invisible="g4s_environment != 'prod'"/>
+                            <div class="text-muted" colspan="2">
+                                Ingrese la URL del servicio SOAP (.asmx) que le proporcionó G4S.
+                                Cada ambiente conserva su propia URL, usuario y Requestor.
+                            </div>
                         </group>
                     </group>
                     <div class="alert alert-warning" role="alert" invisible="g4s_environment != 'prod'">

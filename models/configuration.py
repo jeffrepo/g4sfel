@@ -4,7 +4,7 @@ from uuid import UUID
 from odoo import _, api, fields, models
 from odoo.exceptions import UserError, ValidationError
 
-from ..services.g4s import Client
+from ..services.g4s import ENDPOINTS, Client, G4SError, service_url
 
 
 ENVIRONMENTS = [("test", "Pruebas"), ("prod", "Producción")]
@@ -30,8 +30,14 @@ class Company(models.Model):
     _inherit = "res.company"
 
     g4s_environment = fields.Selection(ENVIRONMENTS, "Ambiente G4S", default="test", required=True)
+    g4s_test_url = fields.Char(
+        "URL de pruebas", groups="base.group_system", default=ENDPOINTS["test"], required=True,
+    )
     g4s_test_requestor = fields.Char("Requestor de pruebas", groups="base.group_system", copy=False)
     g4s_test_username = fields.Char("Usuario de pruebas", groups="base.group_system", default="ADMINISTRADOR")
+    g4s_prod_url = fields.Char(
+        "URL de producción", groups="base.group_system", default=ENDPOINTS["prod"], required=True,
+    )
     g4s_prod_requestor = fields.Char("Requestor de producción", groups="base.group_system", copy=False)
     g4s_prod_username = fields.Char("Usuario de producción", groups="base.group_system", default="ADMINISTRADOR")
     g4s_exporter_code = fields.Char("Código de exportador", size=17)
@@ -43,6 +49,17 @@ class Company(models.Model):
     def _check_g4s_phrase_company(self):
         self._check_company(["g4s_phrase_ids"])
 
+    @api.constrains("g4s_test_url", "g4s_prod_url")
+    def _check_g4s_urls(self):
+        for company in self.sudo():
+            try:
+                test_url = service_url("test", company.g4s_test_url)
+                prod_url = service_url("prod", company.g4s_prod_url)
+            except G4SError as exc:
+                raise ValidationError(str(exc)) from exc
+            if test_url.lower() == prod_url.lower():
+                raise ValidationError(_("Use distintas URL para pruebas y producción de G4S."))
+
     def _g4s_client(self, environment):
         self.ensure_one()
         if environment not in dict(ENVIRONMENTS):
@@ -52,14 +69,18 @@ class Company(models.Model):
         entity = nit(self.vat)
         if not re.fullmatch(r"[1-9][0-9]{0,11}[0-9K]", entity):
             raise UserError(_("Configure el NIT del emisor en la compañía."))
-        requestor = (self.sudo()[f"g4s_{environment}_requestor"] or "").strip()
-        username = (self.sudo()[f"g4s_{environment}_username"] or "").strip()
+        company = self.sudo()
+        requestor = (company[f"g4s_{environment}_requestor"] or "").strip()
+        username = (company[f"g4s_{environment}_username"] or "").strip()
         try:
             if not username or not UUID(requestor).int:
                 raise ValueError
         except ValueError:
             raise UserError(_("Revise el Requestor (GUID) y el usuario de G4S en la compañía.")) from None
-        return Client(environment, entity, requestor, username)
+        try:
+            return Client(environment, entity, requestor, username, url=company[f"g4s_{environment}_url"])
+        except G4SError as exc:
+            raise UserError(str(exc)) from exc
 
 
 class Journal(models.Model):

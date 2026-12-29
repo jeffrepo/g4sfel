@@ -7,7 +7,7 @@ from lxml import etree as ET
 
 from odoo import Command, fields
 from odoo.addons.account.tests.common import AccountTestInvoicingCommon
-from odoo.exceptions import AccessError, UserError
+from odoo.exceptions import AccessError, UserError, ValidationError
 from odoo.tests import tagged
 from odoo.tests.common import new_test_user
 
@@ -42,12 +42,13 @@ class TestInvoices(AccountTestInvoicingCommon):
         super().setUp()
         self.documents = {}
         self.calls = []
+        self.expected_url = g4s.ENDPOINTS["test"]
         mock = patch.object(g4s.requests, "post", side_effect=self.fake_service)
         self.http = mock.start()
         self.addCleanup(mock.stop)
 
     def fake_service(self, url, data, **kwargs):
-        self.assertEqual(url, g4s.ENDPOINTS["test"])
+        self.assertEqual(url, self.expected_url)
         request = ET.fromstring(data).find(".//{*}RequestTransaction")
         transaction, cmd, value, extra = [request.findtext("{*}" + key) for key in ("Transaction", "Data1", "Data2", "Data3")]
         self.calls.append(cmd if transaction == "SYSTEM_REQUEST" else transaction)
@@ -114,8 +115,49 @@ class TestInvoices(AccountTestInvoicingCommon):
         self.assertEqual(self.calls, ["POST_DOCUMENT_SAT", "GET_DOCUMENT", "VOID_DOCUMENT"])
         self.assertFalse(move.copy().g4s_uuid)
 
+    def test_switch_environment_keeps_original_service(self):
+        self.assertEqual(self.company.g4s_test_url, g4s.ENDPOINTS["test"])
+        self.assertEqual(self.company.g4s_prod_url, g4s.ENDPOINTS["prod"])
+        self.expected_url = "https://pruebasfel.g4sdocumenta.com/v2/servicio.asmx"
+        prod_url = "https://fel.g4sdocumenta.com/v2/servicio.asmx"
+        self.company.write({
+            "g4s_test_url": self.expected_url + "?wsdl",
+            "g4s_prod_url": prod_url,
+            "g4s_prod_requestor": str(uuid4()),
+        })
+        test_move = self.invoice()
+        test_move.action_post()
+        self.assertEqual(test_move.g4s_environment, "test")
+
+        self.company.g4s_environment = "prod"
+        test_move.action_g4s_download()
+        test_move.g4s_void_reason = "Prueba de cambio de ambiente"
+        test_move.action_g4s_void()
+        self.expected_url = prod_url
+        prod_move = self.invoice()
+        prod_move.action_post()
+        self.assertEqual(prod_move.g4s_environment, "prod")
+        self.assertEqual(self.calls, ["POST_DOCUMENT_SAT", "GET_DOCUMENT", "VOID_DOCUMENT", "POST_DOCUMENT_SAT"])
+        for call, environment in zip(self.http.call_args_list, ["test", "test", "test", "prod"]):
+            request = ET.fromstring(call.kwargs["data"])
+            self.assertEqual(request.findtext(".//{*}Requestor"), self.company[f"g4s_{environment}_requestor"])
+
+    def test_reject_wrong_company_urls(self):
+        custom = "https://servicio.g4sdocumenta.com/servicio.asmx"
+        for values in (
+            {"g4s_prod_url": g4s.ENDPOINTS["test"]},
+            {"g4s_test_url": g4s.ENDPOINTS["prod"]},
+            {"g4s_test_url": custom, "g4s_prod_url": custom + "?WSDL"},
+        ):
+            with self.subTest(values=values), self.assertRaises(ValidationError), self.env.cr.savepoint():
+                self.company.write(values)
+        self.http.assert_not_called()
+
     def test_recover_after_timeout(self):
+        self.expected_url = "https://pruebasfel.g4sdocumenta.com/v2/factwsfront.asmx"
+        self.company.g4s_test_url = self.expected_url
         move = self.invoice()
+
         def lost_response(*args, **kwargs):
             self.fake_service(*args, **kwargs)
             raise requests.Timeout
@@ -247,6 +289,8 @@ class TestInvoices(AccountTestInvoicingCommon):
         move = self.invoice().with_user(user)
         with self.assertRaises(AccessError):
             move.company_id.read(["g4s_test_requestor"])
+        with self.assertRaises(AccessError):
+            move.company_id.write({"g4s_test_url": "https://pruebasfel.g4sdocumenta.com/v2/servicio.asmx"})
         move.action_post()
         self.assertEqual(move.state, "posted")
         with self.assertRaises(AccessError):
