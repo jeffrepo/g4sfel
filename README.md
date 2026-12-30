@@ -1,6 +1,6 @@
 # G4S FEL Guatemala para Odoo 19
 
-El módulo `g4sfel` certifica documentos tributarios electrónicos al contabilizar en un diario habilitado. Usa el XML nativo de la SAT y el servicio SOAP de G4S Documenta en la modalidad `POST_DOCUMENT_SAT`. G4S firma por el emisor y por el certificador.
+El módulo `g4sfel` certifica documentos tributarios electrónicos al contabilizar en un diario habilitado. Envía el XML nativo de la SAT al servicio SOAP de G4S Documenta y solicita el PDF en la misma operación con `POST_DOCUMENT_SAT_PDF`. G4S firma por el emisor y por el certificador.
 
 El módulo es independiente de Infile. Se instala desde la raíz de este repositorio, con el mismo esquema de carpetas que [infilefel 19.0](https://github.com/jeffrepo/infilefel/tree/19.0).
 
@@ -62,9 +62,19 @@ Las rectificativas de venta se emiten como NCRE, excepto en un diario NABN. Las 
 - En exportación, configure el diario, use líneas exentas e indique el documento extranjero. El consignatario se toma del contacto elegido, de la dirección de entrega o del cliente. Requiere calle y país. Puede indicar el nombre exacto del país según la SAT. Si lo deja vacío, se usa la traducción al español instalada, con preferencia por `es_GT`. Se incluyen el Incoterm de Odoo y el código de exportador cuando están configurados.
 - La cobertura no incluye firma local `POST_DOCUMENT_EMISOR`, contingencia, impuestos sectoriales, adendas personalizadas ni emisión directa desde el punto de venta. Los impuestos incompatibles impiden el envío.
 
+## PDF de G4S
+
+Desde la versión `19.0.1.2.0`, **Solicitar PDF al certificar** queda activado al instalar o actualizar el módulo (`-u g4sfel`). Revise la opción en **Ajustes → Usuarios y compañías → Compañías → FEL G4S → Emisión**. Se aplica a las nuevas emisiones de esa compañía en ambos ambientes.
+
+- Con la opción activa, el módulo envía `SYSTEM_REQUEST` con `Data1=POST_DOCUMENT_SAT_PDF`. Si G4S entrega el PDF, queda junto al XML certificado en **Factura → FEL G4S → Documentos → PDF de G4S**.
+- Si G4S indica que su cuenta solo admite `POST_DOCUMENT_SAT`, desactive la opción. El módulo conserva el mismo ID interno y nunca reintenta la emisión automáticamente con el otro comando.
+- Para una factura ya certificada sin PDF, use **Consultar PDF en G4S** en la misma pestaña. El módulo consulta `GET_DOCUMENT` con el UUID y el ambiente originales. Pide `XML PDF` y, si recibe el XML correcto sin un PDF válido, vuelve a consultar solo `PDF`. La consulta conserva el XML y la autorización originales. Si sigue faltando el archivo, facilite el UUID a G4S para que verifiquen su disponibilidad. No vuelva a emitir la factura.
+
+El reporte estándar de Odoo incorpora los datos de certificación y marca las pruebas y anulaciones. Para la representación del proveedor descargue **PDF de G4S**.
+
 ## Consulta, recuperación y anulación
 
-El resultado queda en **FEL G4S** con ambiente, identificador interno, UUID, serie, número, fechas y XML certificado. Si G4S entrega el PDF, también queda disponible. **Consultar PDF en G4S** usa `GET_DOCUMENT` con el UUID y el ambiente original. El reporte estándar de Odoo incorpora los datos de certificación y marca las pruebas y anulaciones. Para la representación del proveedor descargue el PDF de G4S.
+El resultado queda en **FEL G4S** con ambiente, identificador interno, UUID, serie, número, fechas y XML certificado.
 
 Si se interrumpe la emisión o G4S informa un ID duplicado, conserve el borrador original, su fecha y su configuración. Use **Recuperar de G4S** antes de reenviar. La acción busca el ID interno mediante `LOOKUP_ISSUED_INTERNAL_ID`, obtiene el XML por UUID y contrasta los datos con el borrador antes de contabilizar. No emite un nuevo DTE. El ID deriva de la base de datos y del registro guardado. Duplicar la factura crea otro ID.
 
@@ -80,7 +90,7 @@ En una base de pruebas con la localización de Guatemala instalada, ejecute
 odoo-bin -d base_pruebas -i l10n_gt,g4sfel --test-tags /g4sfel --stop-after-init
 ```
 
-Para un módulo ya instalado use `-u g4sfel`. Las pruebas simulan el transporte HTTP y no requieren credenciales. Cubren las URL por ambiente, el cambio de ambiente, emisión, impuestos, complementos, rechazos, recuperación, permisos, documentos futuros, anulación y el reporte de factura.
+Para un módulo ya instalado use `-u g4sfel`. Las pruebas simulan el transporte HTTP y no requieren credenciales. Cubren las URL por ambiente, el cambio de ambiente, emisión con y sin PDF, consulta de PDF por UUID, impuestos, complementos, rechazos, recuperación, permisos, documentos futuros, anulación y el reporte de factura.
 
 Para validar también la estructura de los XML, defina `G4SFEL_XSD_DIR` con la ruta absoluta de la carpeta [XSD del catálogo FEL de la SAT](https://github.com/notificacioneselectfel/Catalogo-FEL/tree/main/XSD). El validador de pruebas importa los complementos y el esquema de firma local. Para el XML previo a la firma, excluye los nodos de firma y normaliza las anclas de expresiones regulares que libxml2 interpreta como caracteres literales. Los ajustes se hacen en memoria. La exportación incluye `PaisConsignatario` y la solicitud de anulación se genera antes de la certificación.
 

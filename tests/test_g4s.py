@@ -45,13 +45,14 @@ class TestSoap(TransactionCase):
         request = root.find(f"{{{g4s.SOAP}}}Body/{{{g4s.WS}}}RequestTransaction")
         self.assertEqual([n.text for n in request], [
             self.key, "SYSTEM_REQUEST", "GT", "1234567", self.key, "A&B",
-            "POST_DOCUMENT_SAT", base64.b64encode(doc).decode(), "ID-1",
+            "POST_DOCUMENT_SAT_PDF", base64.b64encode(doc).decode(), "ID-1",
         ])
 
     def test_errors_and_redaction(self):
-        with patch.object(g4s.requests, "post", return_value=envelope(error=f"NIT inválido {self.key}")):
+        with patch.object(g4s.requests, "post", return_value=envelope(error=f"NIT inválido {self.key}")) as post:
             with self.assertRaisesRegex(g4s.G4SError, "NIT inválido") as raised:
                 self.client.issue(b"<DTE/>", "ID-1")
+            post.assert_called_once()
             self.assertNotIn(self.key, str(raised.exception))
         with patch.object(g4s.requests, "post", side_effect=requests.Timeout) as post:
             with self.assertRaises(g4s.G4SError):
@@ -78,6 +79,13 @@ class TestSoap(TransactionCase):
         ):
             with self.subTest(url=url), self.assertRaises(g4s.G4SError):
                 g4s.Client("test", "1234567", self.key, "A&B", url=url)
+
+    def test_invalid_pdf_base64_keeps_xml(self):
+        doc = b"<Documento/>"
+        content = envelope(doc, pdf=b"x").content.replace(b"eA==", b"*")
+        response = g4s.parse_response(content, self.key)
+        self.assertEqual(response.xml, doc)
+        self.assertFalse(response.pdf)
 
     def test_invalid_responses(self):
         for content in (b"<html/>", b"<!DOCTYPE x><x/>", b"not XML", envelope(b"x").content.replace(b"eA==", b"*")):

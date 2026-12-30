@@ -130,6 +130,7 @@ class AccountMove(models.Model):
 
     def _g4s_certify(self, kind, client, xml, recovering):
         internal_id = self._g4s_id()
+        issued_pdf = b""
         try:
             if recovering:
                 guid = client.lookup(internal_id)
@@ -138,6 +139,7 @@ class AccountMove(models.Model):
                 response = client.issue(xml, internal_id)
                 guid = response.guid
                 if not response.xml and guid:
+                    issued_pdf = response.pdf
                     response = client.get(guid)
             cert = read_certificate(response, xml, guid, recovering=recovering)
         except G4SError as exc:
@@ -151,7 +153,8 @@ class AccountMove(models.Model):
             "g4s_uuid": cert.guid, "g4s_series": cert.series, "g4s_number": cert.number,
             "g4s_issuer": cert.issuer, "g4s_receiver": cert.receiver,
             "g4s_issued_at": cert.issued, "g4s_certified_at": cert.certified,
-            "g4s_xml": base64.b64encode(response.xml), "g4s_pdf": base64.b64encode(response.pdf) or False,
+            "g4s_xml": base64.b64encode(response.xml),
+            "g4s_pdf": base64.b64encode(response.pdf or issued_pdf) or False,
         })
 
     def action_g4s_recover(self):
@@ -176,13 +179,26 @@ class AccountMove(models.Model):
         self.check_access("write")
         self.lock_for_update()
         try:
-            response = self._g4s_original_client().get(self.g4s_uuid)
+            client = self._g4s_original_client()
+            response = client.get(self.g4s_uuid)
             original = base64.b64decode(self.with_context(bin_size=False, bin_size_g4s_xml=False).g4s_xml)
-            read_certificate(response, original, self.g4s_uuid)
+            if response.xml:
+                read_certificate(response, original, self.g4s_uuid)
+            elif not (response.guid and response.pdf):
+                raise G4SError("No se pudo verificar el DTE devuelto por G4S.")
+            if not response.pdf:
+                # El DTE ya se verificó. Pedir únicamente su PDF, sin volver a emitir.
+                response = client.get(self.g4s_uuid, pdf_only=True)
+                if response.pdf and response.xml:
+                    read_certificate(response, original, self.g4s_uuid)
         except G4SError as exc:
             raise UserError(str(exc)) from exc
         if not response.pdf:
-            raise UserError(_("G4S todavía no devolvió un PDF válido. Se conserva el XML certificado."))
+            raise UserError(_(
+                "G4S confirmó el XML pero no devolvió un PDF válido. "
+                "Consulte con G4S la disponibilidad del PDF para el UUID %(uuid)s. "
+                "La factura ya está certificada. No vuelva a emitirla.", uuid=self.g4s_uuid,
+            ))
         super().write({"g4s_pdf": base64.b64encode(response.pdf)})
         return True
 

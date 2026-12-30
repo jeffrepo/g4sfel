@@ -64,7 +64,7 @@
                             <field name="g4s_xml" widget="binary" filename="g4s_xml_name"/>
                             <field name="g4s_pdf" widget="binary" filename="g4s_pdf_name" invisible="not g4s_pdf"/>
                             <button type="object" name="action_g4s_download" string="Consultar PDF en G4S"
-                                    class="btn-secondary" groups="account.group_account_invoice"/>
+                                    class="btn-secondary" groups="account.group_account_invoice" invisible="g4s_pdf"/>
                             <field name="g4s_voided_at" invisible="not g4s_voided_at"/>
                             <field name="g4s_void_xml" widget="binary" filename="g4s_void_name" invisible="not g4s_voided_at"/>
                             <field name="g4s_void_reason" readonly="state != 'posted' or g4s_voided_at"

@@ -28,7 +28,7 @@ def schema(folder, namespace):
             tree.getroot().insert(0, ET.Element(
                 "{http://www.w3.org/2001/XMLSchema}import", namespace=uri, schemaLocation=str(folder / FILES[uri]),
             ))
-    # POST_DOCUMENT_SAT y VOID_DOCUMENT se entregan sin la firma que incorpora G4S.
+    # POST_DOCUMENT_SAT_PDF, POST_DOCUMENT_SAT y VOID_DOCUMENT se entregan sin la firma que incorpora G4S.
     for element in tree.findall(".//{*}element[@ref='ds:Signature']"):
         element.getparent().remove(element)
     # En XSD 1.0 libxml2 interpreta ^ y $ como caracteres literales. El catálogo

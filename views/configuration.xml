@@ -34,6 +34,7 @@
                     <group>
                         <group string="Emisión">
                             <field name="g4s_environment"/>
+                            <field name="g4s_request_pdf"/>
                             <field name="g4s_exporter_code"/>
                             <field name="g4s_phrase_ids" widget="many2many_tags"
                                    domain="[('company_id', '=', id)]" options="{'no_create': True}"/>

@@ -1,7 +1,7 @@
 {
     "name": "G4S FEL Guatemala",
     "summary": "Certificación, consulta y anulación de DTE con G4S Documenta",
-    "version": "19.0.1.1.1",
+    "version": "19.0.1.2.0",
     "category": "Accounting/Accounting",
     "license": "LGPL-3",
     "author": "jeffrepo",

@@ -99,13 +99,17 @@ def parse_response(content, requestor):
         details = " ".join(response.findtext("{*}" + key, "") for key in ("Code", "Description", "Hint"))
         raise G4SError("G4S rechazó la solicitud. " + safe(details))
     guid = response.findtext("{*}Identifier/{*}DocumentGUID", "").strip()
-    xml = _decode(result.findtext("{*}ResponseData/{*}ResponseData1", ""))
+    first = _decode(result.findtext("{*}ResponseData/{*}ResponseData1", ""))
     # Un PDF ausente o dañado se puede recuperar sin volver a emitir el DTE.
     try:
-        pdf = _decode(result.findtext("{*}ResponseData/{*}ResponseData2", ""))
+        second = _decode(result.findtext("{*}ResponseData/{*}ResponseData2", ""))
     except G4SError:
+        second = b""
+    # Una consulta de solo PDF puede entregarlo como primer resultado.
+    xml, pdf = (second, first) if first.startswith(b"%PDF-") else (first, second)
+    if not pdf.startswith(b"%PDF-") or b"%%EOF" not in pdf[-1024:]:
         pdf = b""
-    return Response(xml, pdf if pdf.startswith(b"%PDF-") else b"", guid)
+    return Response(xml, pdf, guid)
 
 
 def lookup_uuid(response):
@@ -124,8 +128,9 @@ def lookup_uuid(response):
 
 
 class Client:
-    def __init__(self, environment, nit, requestor, username, *, url=None):
+    def __init__(self, environment, nit, requestor, username, *, url=None, request_pdf=True):
         self.url = service_url(environment, ENDPOINTS[environment] if url is None else url)
+        self.issue_command = "POST_DOCUMENT_SAT_PDF" if request_pdf else "POST_DOCUMENT_SAT"
         self.nit = nit
         self.requestor = requestor
         self.username = username
@@ -161,13 +166,17 @@ class Client:
         return parse_response(http.content, self.requestor)
 
     def issue(self, xml, internal_id):
-        return self._request("SYSTEM_REQUEST", "POST_DOCUMENT_SAT", base64.b64encode(xml), internal_id)
+        return self._request("SYSTEM_REQUEST", self.issue_command, base64.b64encode(xml), internal_id)
 
     def void(self, xml):
         return self._request("SYSTEM_REQUEST", "VOID_DOCUMENT", base64.b64encode(xml), "XML")
 
-    def get(self, guid):
-        return self._request("GET_DOCUMENT", valid_uuid(guid), "", "XML PDF")
+    def get(self, guid, *, pdf_only=False):
+        guid = valid_uuid(guid)
+        result = self._request("GET_DOCUMENT", guid, "", "PDF" if pdf_only else "XML PDF")
+        if result.guid and valid_uuid(result.guid) != guid:
+            raise G4SError("El UUID devuelto por G4S no coincide con el documento solicitado.")
+        return result
 
     def lookup(self, internal_id):
         response = self._request("LOOKUP_ISSUED_INTERNAL_ID", internal_id, "", "XML PDF")

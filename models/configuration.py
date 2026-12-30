@@ -30,6 +30,11 @@ class Company(models.Model):
     _inherit = "res.company"
 
     g4s_environment = fields.Selection(ENVIRONMENTS, "Ambiente G4S", default="test", required=True)
+    g4s_request_pdf = fields.Boolean(
+        "Solicitar PDF al certificar", default=True, groups="base.group_system",
+        help="Usa POST_DOCUMENT_SAT_PDF para pedir el XML y el PDF juntos. "
+             "Desactive esta opción si G4S indica que su cuenta solo admite POST_DOCUMENT_SAT.",
+    )
     g4s_test_url = fields.Char(
         "URL de pruebas", groups="base.group_system", default=ENDPOINTS["test"], required=True,
     )
@@ -78,7 +83,10 @@ class Company(models.Model):
         except ValueError:
             raise UserError(_("Revise el Requestor (GUID) y el usuario de G4S en la compañía.")) from None
         try:
-            return Client(environment, entity, requestor, username, url=company[f"g4s_{environment}_url"])
+            return Client(
+                environment, entity, requestor, username,
+                url=company[f"g4s_{environment}_url"], request_pdf=company.g4s_request_pdf,
+            )
         except G4SError as exc:
             raise UserError(str(exc)) from exc
 

@@ -10,6 +10,7 @@ from odoo.addons.account.tests.common import AccountTestInvoicingCommon
 from odoo.exceptions import AccessError, UserError, ValidationError
 from odoo.tests import tagged
 from odoo.tests.common import new_test_user
+from odoo.tools import file_open
 
 from ..models.dte import child, serialize
 from ..services import g4s
@@ -24,6 +25,8 @@ class TestInvoices(AccountTestInvoicingCommon):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
+        with file_open("base/tests/minimal.pdf", "rb") as pdf:
+            cls.pdf = pdf.read()
         cls.company = cls.env.company
         state = cls.env["res.country.state"].search([("country_id", "=", cls.env.ref("base.gt").id)], limit=1)
         if not state:
@@ -42,6 +45,9 @@ class TestInvoices(AccountTestInvoicingCommon):
         super().setUp()
         self.documents = {}
         self.calls = []
+        self.issue_pdf = self.pdf
+        self.combined_pdf = self.pdf
+        self.pdf_only_response = None
         self.expected_url = g4s.ENDPOINTS["test"]
         mock = patch.object(g4s.requests, "post", side_effect=self.fake_service)
         self.http = mock.start()
@@ -57,13 +63,17 @@ class TestInvoices(AccountTestInvoicingCommon):
             guid = self.documents[cmd]
             return envelope(f'<Result UUID="{guid}"/>'.encode())
         if transaction == "GET_DOCUMENT":
+            if extra == "PDF":
+                self.assertEqual(value, "")
+                self.assertIn(cmd, self.documents)
+                return self.pdf_only_response or envelope(self.pdf, guid=cmd)
             self.assertEqual((value, extra), ("", "XML PDF"))
-            return envelope(self.documents[cmd], b"%PDF-1.5\n", cmd)
+            return envelope(self.documents[cmd], self.combined_pdf, cmd)
         validate_unsigned(base64.b64decode(value))
         if cmd == "VOID_DOCUMENT":
             self.assertEqual(extra, "XML")
             return envelope(base64.b64decode(value))
-        self.assertEqual(cmd, "POST_DOCUMENT_SAT")
+        self.assertIn(cmd, ("POST_DOCUMENT_SAT_PDF", "POST_DOCUMENT_SAT"))
         self.assertNotIn(extra, self.documents)
         root = ET.fromstring(base64.b64decode(value))
         guid = str(uuid4()).upper()
@@ -72,7 +82,7 @@ class TestInvoices(AccountTestInvoicingCommon):
         child(cert, "FechaHoraCertificacion", "2026-01-10T12:00:00-06:00")
         self.documents[extra] = guid
         self.documents[guid] = serialize(root)
-        return envelope(self.documents[guid], guid=guid)
+        return envelope(self.documents[guid], self.issue_pdf if cmd == "POST_DOCUMENT_SAT_PDF" else b"", guid)
 
     def invoice(self, taxes=None, price=100, **kwargs):
         taxes = self.vat if taxes is None else taxes
@@ -86,7 +96,82 @@ class TestInvoices(AccountTestInvoicingCommon):
             **kwargs,
         })
 
+    def test_pdf_received_with_certificate(self):
+        move = self.invoice()
+        move.action_post()
+        self.assertEqual(self.calls, ["POST_DOCUMENT_SAT_PDF"])
+        self.assertEqual(base64.b64decode(move.g4s_pdf), self.pdf)
+        self.assertEqual(base64.b64decode(move.g4s_xml), self.documents[move.g4s_uuid])
+        self.assertEqual(move.g4s_pdf_name, f"{move.g4s_uuid}.pdf")
+
+    def test_pdf_received_before_xml(self):
+        def pdf_first(*args, **kwargs):
+            result = self.fake_service(*args, **kwargs)
+            if self.calls[-1] == "POST_DOCUMENT_SAT_PDF":
+                guid = ET.fromstring(result.content).findtext(".//{*}DocumentGUID")
+                return envelope(self.pdf, guid=guid)
+            return result
+
+        self.http.side_effect = pdf_first
+        self.combined_pdf = b""
+        move = self.invoice()
+        move.action_post()
+        self.assertEqual(self.calls, ["POST_DOCUMENT_SAT_PDF", "GET_DOCUMENT"])
+        self.assertEqual(base64.b64decode(move.g4s_pdf), self.pdf)
+        self.assertEqual(base64.b64decode(move.g4s_xml), self.documents[move.g4s_uuid])
+
+    def test_legacy_invoice_pdf_only_query(self):
+        self.company.g4s_request_pdf = False
+        move = self.invoice()
+        move.action_post()
+        self.assertFalse(move.g4s_pdf)
+        self.company.g4s_request_pdf = True
+        self.combined_pdf = b""
+        original = move.g4s_uuid, move.g4s_xml, move.g4s_internal_id
+        move.action_g4s_download()
+        self.assertEqual(self.calls, ["POST_DOCUMENT_SAT", "GET_DOCUMENT", "GET_DOCUMENT"])
+        self.assertEqual(base64.b64decode(move.g4s_pdf), self.pdf)
+        self.assertEqual(original, (move.g4s_uuid, move.g4s_xml, move.g4s_internal_id))
+
+    def test_missing_pdf_preserves_certificate(self):
+        self.issue_pdf = b"%PDF-1.5\ntruncated"
+        self.combined_pdf = b""
+        self.pdf_only_response = envelope(pdf=b"<html>Error</html>")
+        move = self.invoice()
+        move.action_post()
+        with self.assertRaisesRegex(UserError, move.g4s_uuid):
+            move.action_g4s_download()
+        self.assertEqual(move.state, "posted")
+        self.assertFalse(move.g4s_pdf)
+        self.assertEqual(base64.b64decode(move.g4s_xml), self.documents[move.g4s_uuid])
+        self.assertEqual(self.calls, ["POST_DOCUMENT_SAT_PDF", "GET_DOCUMENT", "GET_DOCUMENT"])
+
+    def test_pdf_with_wrong_uuid(self):
+        self.issue_pdf = self.combined_pdf = b""
+        self.pdf_only_response = envelope(pdf=self.pdf, guid=str(uuid4()))
+        move = self.invoice()
+        move.action_post()
+        with self.assertRaisesRegex(UserError, "UUID.*no coincide"):
+            move.action_g4s_download()
+        self.assertFalse(move.g4s_pdf)
+        self.assertTrue(move.g4s_xml)
+
+    def test_mismatched_xml_stops_pdf_query(self):
+        self.issue_pdf = self.combined_pdf = b""
+        move = self.invoice()
+        move.action_post()
+        original_xml = move.g4s_xml
+        self.documents[move.g4s_uuid] = self.documents[move.g4s_uuid].replace(
+            move.g4s_uuid.encode(), str(uuid4()).encode(),
+        )
+        with self.assertRaisesRegex(UserError, "UUID.*no coincide"):
+            move.action_g4s_download()
+        self.assertEqual(self.calls, ["POST_DOCUMENT_SAT_PDF", "GET_DOCUMENT"])
+        self.assertFalse(move.g4s_pdf)
+        self.assertEqual(move.g4s_xml, original_xml)
+
     def test_post_download_and_void(self):
+        self.issue_pdf = b""
         move = self.invoice()
         move.action_post()
         self.assertEqual(move.state, "posted")
@@ -112,10 +197,11 @@ class TestInvoices(AccountTestInvoicingCommon):
         void = ET.fromstring(base64.b64decode(move.g4s_void_xml)).find(".//{*}DatosGenerales")
         self.assertEqual(void.get("FechaEmisionDocumentoAnular"), move.g4s_issued_at)
         self.assertEqual(void.get("NumeroDocumentoAAnular"), move.g4s_uuid)
-        self.assertEqual(self.calls, ["POST_DOCUMENT_SAT", "GET_DOCUMENT", "VOID_DOCUMENT"])
+        self.assertEqual(self.calls, ["POST_DOCUMENT_SAT_PDF", "GET_DOCUMENT", "VOID_DOCUMENT"])
         self.assertFalse(move.copy().g4s_uuid)
 
     def test_switch_environment_keeps_original_service(self):
+        self.issue_pdf = b""
         self.assertEqual(self.company.g4s_test_url, g4s.ENDPOINTS["test"])
         self.assertEqual(self.company.g4s_prod_url, g4s.ENDPOINTS["prod"])
         self.expected_url = "https://pruebasfel.g4sdocumenta.com/v2/servicio.asmx"
@@ -137,7 +223,7 @@ class TestInvoices(AccountTestInvoicingCommon):
         prod_move = self.invoice()
         prod_move.action_post()
         self.assertEqual(prod_move.g4s_environment, "prod")
-        self.assertEqual(self.calls, ["POST_DOCUMENT_SAT", "GET_DOCUMENT", "VOID_DOCUMENT", "POST_DOCUMENT_SAT"])
+        self.assertEqual(self.calls, ["POST_DOCUMENT_SAT_PDF", "GET_DOCUMENT", "VOID_DOCUMENT", "POST_DOCUMENT_SAT_PDF"])
         for call, environment in zip(self.http.call_args_list, ["test", "test", "test", "prod"]):
             request = ET.fromstring(call.kwargs["data"])
             self.assertEqual(request.findtext(".//{*}Requestor"), self.company[f"g4s_{environment}_requestor"])
@@ -169,7 +255,7 @@ class TestInvoices(AccountTestInvoicingCommon):
         move.action_g4s_recover()
         self.assertEqual(move.state, "posted")
         self.assertEqual(move.g4s_uuid, self.documents[move._g4s_id()])
-        self.assertEqual(self.calls, ["POST_DOCUMENT_SAT", "LOOKUP_ISSUED_INTERNAL_ID", "GET_DOCUMENT"])
+        self.assertEqual(self.calls, ["POST_DOCUMENT_SAT_PDF", "LOOKUP_ISSUED_INTERNAL_ID", "GET_DOCUMENT"])
 
     def test_rejected_void_keeps_invoice_posted(self):
         move = self.invoice()
@@ -216,7 +302,7 @@ class TestInvoices(AccountTestInvoicingCommon):
         move.action_post()
         root = ET.fromstring(base64.b64decode(move.g4s_xml))
         self.assertEqual(root.find(".//{*}Frase").attrib, {"TipoFrase": "1", "CodigoEscenario": "1"})
-        self.assertEqual(self.calls, ["POST_DOCUMENT_SAT"])
+        self.assertEqual(self.calls, ["POST_DOCUMENT_SAT_PDF"])
         self.assertEqual(phrase.resolution, "1")
 
     def test_direct_payment_resolution(self):
@@ -347,7 +433,7 @@ class TestInvoices(AccountTestInvoicingCommon):
         self.assertEqual(move.state, "posted")
         with self.assertRaises(AccessError):
             move.action_g4s_void()
-        self.assertEqual(self.calls, ["POST_DOCUMENT_SAT"])
+        self.assertEqual(self.calls, ["POST_DOCUMENT_SAT_PDF"])
 
     def test_no_issue_on_future_soft_post(self):
         future = fields.Date.add(fields.Date.today(), months=1)
