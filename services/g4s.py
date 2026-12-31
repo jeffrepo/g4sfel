@@ -60,6 +60,18 @@ def _decode(value):
         raise G4SError("G4S devolvió datos en base64 inválidos.") from exc
 
 
+def _optional_data(result, field):
+    # Un adjunto dañado no debe impedir guardar el XML certificado.
+    try:
+        return _decode(result.findtext("{*}ResponseData/{*}" + field, ""))
+    except G4SError:
+        return b""
+
+
+def _is_pdf(data):
+    return data.startswith(b"%PDF-") and b"%%EOF" in data[-1024:]
+
+
 def valid_uuid(value):
     try:
         result = UUID(value.strip())
@@ -100,16 +112,13 @@ def parse_response(content, requestor):
         raise G4SError("G4S rechazó la solicitud. " + safe(details))
     guid = response.findtext("{*}Identifier/{*}DocumentGUID", "").strip()
     first = _decode(result.findtext("{*}ResponseData/{*}ResponseData1", ""))
-    # Un PDF ausente o dañado se puede recuperar sin volver a emitir el DTE.
-    try:
-        second = _decode(result.findtext("{*}ResponseData/{*}ResponseData2", ""))
-    except G4SError:
-        second = b""
+    second = _optional_data(result, "ResponseData2")
     # Una consulta de solo PDF puede entregarlo como primer resultado.
     xml, pdf = (second, first) if first.startswith(b"%PDF-") else (first, second)
-    if not pdf.startswith(b"%PDF-") or b"%%EOF" not in pdf[-1024:]:
-        pdf = b""
-    return Response(xml, pdf, guid)
+    # GET_DOCUMENT con «XML PDF» también entrega el XML en el primer campo y el PDF en el tercero.
+    if not _is_pdf(pdf):
+        pdf = _optional_data(result, "ResponseData3")
+    return Response(xml, pdf if _is_pdf(pdf) else b"", guid)
 
 
 def lookup_uuid(response):

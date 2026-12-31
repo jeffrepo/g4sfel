@@ -133,6 +133,23 @@ class TestInvoices(AccountTestInvoicingCommon):
         self.assertEqual(base64.b64decode(move.g4s_pdf), self.pdf)
         self.assertEqual(original, (move.g4s_uuid, move.g4s_xml, move.g4s_internal_id))
 
+    def test_download_xml_and_pdf_in_response_data3(self):
+        self.issue_pdf = b""
+        move = self.invoice()
+        move.action_post()
+        original = move.g4s_uuid, move.g4s_xml, move.g4s_internal_id
+        self.http.reset_mock()
+        self.http.side_effect = None
+        self.http.return_value = envelope(self.documents[move.g4s_uuid], guid=move.g4s_uuid, data3=self.pdf)
+        move.action_g4s_download()
+        self.http.assert_called_once()
+        request = ET.fromstring(self.http.call_args.kwargs["data"])
+        self.assertEqual(request.findtext(".//{*}Transaction"), "GET_DOCUMENT")
+        self.assertEqual(request.findtext(".//{*}Data1"), move.g4s_uuid)
+        self.assertEqual(request.findtext(".//{*}Data3"), "XML PDF")
+        self.assertEqual(base64.b64decode(move.g4s_pdf), self.pdf)
+        self.assertEqual(original, (move.g4s_uuid, move.g4s_xml, move.g4s_internal_id))
+
     def test_missing_pdf_preserves_certificate(self):
         self.issue_pdf = b"%PDF-1.5\ntruncated"
         self.combined_pdf = b""

@@ -11,7 +11,7 @@ from odoo.tests import TransactionCase
 from ..services import g4s
 
 
-def envelope(xml=b"", pdf=b"", guid="", error=""):
+def envelope(xml=b"", pdf=b"", guid="", error="", *, data3=None):
     root = ET.Element(f"{{{g4s.SOAP}}}Envelope", nsmap={"soap": g4s.SOAP})
     body = ET.SubElement(root, f"{{{g4s.SOAP}}}Body")
     wrapper = ET.SubElement(body, "RequestTransactionResponse", xmlns=g4s.WS)
@@ -24,6 +24,8 @@ def envelope(xml=b"", pdf=b"", guid="", error=""):
     data = ET.SubElement(result, "ResponseData")
     ET.SubElement(data, "ResponseData1").text = base64.b64encode(xml)
     ET.SubElement(data, "ResponseData2").text = base64.b64encode(pdf)
+    if data3 is not None:
+        ET.SubElement(data, "ResponseData3").text = base64.b64encode(data3)
     return SimpleNamespace(content=ET.tostring(root), status_code=200)
 
 
@@ -82,10 +84,20 @@ class TestSoap(TransactionCase):
 
     def test_invalid_pdf_base64_keeps_xml(self):
         doc = b"<Documento/>"
-        content = envelope(doc, pdf=b"x").content.replace(b"eA==", b"*")
+        content = envelope(doc, pdf=b"x", data3=b"x").content.replace(b"eA==", b"*")
         response = g4s.parse_response(content, self.key)
         self.assertEqual(response.xml, doc)
         self.assertFalse(response.pdf)
+
+    def test_pdf_in_third_field(self):
+        doc = b"<Documento/>"
+        pdf = b"%PDF-1.5\n%%EOF\n"
+        for second in (b"", b"<Otro/>", b"%PDF-1.5\ntruncated", b"x"):
+            with self.subTest(second=second):
+                content = envelope(doc, pdf=second, data3=pdf).content.replace(b"eA==", b"*")
+                response = g4s.parse_response(content, self.key)
+                self.assertEqual(response.xml, doc)
+                self.assertEqual(response.pdf, pdf)
 
     def test_invalid_responses(self):
         for content in (b"<html/>", b"<!DOCTYPE x><x/>", b"not XML", envelope(b"x").content.replace(b"eA==", b"*")):

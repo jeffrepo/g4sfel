@@ -70,6 +70,8 @@ Desde la versión `19.0.1.2.0`, **Solicitar PDF al certificar** queda activado a
 - Si G4S indica que su cuenta solo admite `POST_DOCUMENT_SAT`, desactive la opción. El módulo conserva el mismo ID interno y nunca reintenta la emisión automáticamente con el otro comando.
 - Para una factura ya certificada sin PDF, use **Consultar PDF en G4S** en la misma pestaña. El módulo consulta `GET_DOCUMENT` con el UUID y el ambiente originales. Pide `XML PDF` y, si recibe el XML correcto sin un PDF válido, vuelve a consultar solo `PDF`. La consulta conserva el XML y la autorización originales. Si sigue faltando el archivo, facilite el UUID a G4S para que verifiquen su disponibilidad. No vuelva a emitir la factura.
 
+Desde la versión `19.0.1.2.1` el módulo también reconoce el PDF en `ResponseData3` cuando G4S devuelve el XML en `ResponseData1` y deja vacío `ResponseData2`. Si una factura quedó sin PDF por este motivo, actualice el módulo y pulse **Consultar PDF en G4S** en esa factura. Puede conservar la URL terminada en `.asmx`.
+
 El reporte estándar de Odoo incorpora los datos de certificación y marca las pruebas y anulaciones. Para la representación del proveedor descargue **PDF de G4S**.
 
 ## Consulta, recuperación y anulación
